@@ -64,9 +64,13 @@ func newRejectProxyClient(proxy *url.URL, _ Dial) (dial Dial, err error) {
 }
 
 func newHTTPProxyClient(proxy *url.URL, upstreamDial Dial) (dial Dial, err error) {
+	tlsConfig, err := tlsConfigByProxyURL(proxy)
+	if err != nil {
+		return
+	}
 	client := httpProxy.Client{
 		Proxy:        *proxy,
-		TLSConfig:    tlsConfigByProxyURL(proxy),
+		TLSConfig:    tlsConfig,
 		UpstreamDial: upstreamDial,
 	}
 	dial = Dial(client.Dial).TCPOnly
@@ -74,8 +78,12 @@ func newHTTPProxyClient(proxy *url.URL, upstreamDial Dial) (dial Dial, err error
 }
 
 func newSocksProxyClient(proxy *url.URL, upstreamDial Dial) (dial Dial, err error) {
+	tlsConfig, err := tlsConfigByProxyURL(proxy)
+	if err != nil {
+		return
+	}
 	conf := &socksProxy.SOCKSConf{
-		TLSConfig: tlsConfigByProxyURL(proxy),
+		TLSConfig: tlsConfig,
 		Dial:      upstreamDial,
 	}
 	client, err := socksProxy.NewClient(proxy, conf)
