@@ -126,13 +126,20 @@ func (c *Socks5Client) handshake(conn net.Conn) (err error) {
 	if err != nil {
 		return
 	}
-	switch {
-	case auth == 2 && method == socks5AuthMethodPassword:
+	wantPassword := method == socks5AuthMethodPassword || method == socks5AuthMethodTLSPassword
+	switch auth {
+	case socks5AuthMethodPassword, socks5AuthMethodTLSPassword:
+		if !wantPassword {
+			return errors.New("socks method negotiation failed.")
+		}
 		var passed bool
 		if passed, err = c.passwordAuth(conn); err == nil && !passed {
 			err = ErrSOCKS5AuthFailed
 		}
-	case auth != 0 && method == socks5AuthMethodNoRequired:
+	case socks5AuthMethodNoRequired, socks5AuthMethodTLSNoRequired:
+	case socks5AuthMethodNoAcceptable:
+		err = errAuthMethodNotSupported
+	default:
 		err = errors.New("socks method negotiation failed.")
 	}
 	return

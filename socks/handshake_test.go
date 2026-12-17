@@ -1,9 +1,11 @@
 package socksproxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -191,5 +193,76 @@ func TestSocks5TunnelOutlivesDialContext(t *testing.T) {
 	buf := make([]byte, len(msg))
 	if _, err = io.ReadFull(conn, buf); err != nil {
 		t.Fatalf("tunnel stopped working after the dial context ended: %v", err)
+	}
+}
+
+func TestSocks5TLSHandshakeSendsPassword(t *testing.T) {
+	for _, selected := range []byte{socks5AuthMethodTLSPassword, socks5AuthMethodPassword} {
+		t.Run(fmt.Sprintf("server selects %#x", selected), func(t *testing.T) {
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			type observed struct {
+				offered []byte
+				auth    []byte
+				err     error
+			}
+			got := make(chan observed, 1)
+			go func() {
+				var o observed
+				defer func() { got <- o }()
+				server.SetDeadline(time.Now().Add(2 * time.Second))
+				o.offered = make([]byte, 3)
+				if _, o.err = io.ReadFull(server, o.offered); o.err != nil {
+					return
+				}
+				server.Write([]byte{socks5version, selected})
+				o.auth = make([]byte, 1+1+len("user")+1+len("pass"))
+				if _, o.err = io.ReadFull(server, o.auth); o.err != nil {
+					return
+				}
+				server.Write([]byte{1, 0})
+			}()
+
+			err := newTestSocks5Client(t, "socks5+tls://user:pass@127.0.0.1:1080").handshake(client)
+			o := <-got
+			if err != nil {
+				t.Fatalf("handshake failed: %v", err)
+			}
+			if o.err != nil {
+				t.Fatalf("proxy did not receive the password sub-negotiation: %v", o.err)
+			}
+			if want := []byte{socks5version, 1, socks5AuthMethodTLSPassword}; !bytes.Equal(o.offered, want) {
+				t.Fatalf("offered methods %x, want %x", o.offered, want)
+			}
+			if want := append(append(append([]byte{1, 4}, "user"...), 4), "pass"...); !bytes.Equal(o.auth, want) {
+				t.Fatalf("auth request %x, want %x", o.auth, want)
+			}
+		})
+	}
+}
+
+func TestSocks5HandshakeRejectsNoAcceptableMethod(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	after := make(chan int, 1)
+	go func() {
+		defer server.Close()
+		if _, err := io.ReadFull(server, make([]byte, 3)); err != nil {
+			after <- -1
+			return
+		}
+		server.Write([]byte{socks5version, socks5AuthMethodNoAcceptable})
+		server.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		n, _ := server.Read(make([]byte, 64))
+		after <- n
+	}()
+
+	err := newTestSocks5Client(t, "socks5://user:pass@127.0.0.1:1080").handshake(client)
+	if !errors.Is(err, errAuthMethodNotSupported) {
+		t.Fatalf("expected errAuthMethodNotSupported, got %v", err)
+	}
+	if n := <-after; n != 0 {
+		t.Fatalf("client kept talking after the proxy refused every method: %d bytes", n)
 	}
 }
