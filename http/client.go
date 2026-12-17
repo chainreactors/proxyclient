@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +15,25 @@ type Client struct {
 	Proxy        url.URL
 	TLSConfig    *tls.Config
 	UpstreamDial func(ctx context.Context, network, address string) (net.Conn, error)
+}
+
+// ConnectError reports a CONNECT request the proxy answered with a non-200 status.
+type ConnectError struct {
+	StatusCode int
+	Status     string
+	RetryAfter string
+}
+
+func (e *ConnectError) Error() string {
+	return "proxy CONNECT failed: " + e.Status
+}
+
+func (e *ConnectError) ProxyStatusCode() int {
+	return e.StatusCode
+}
+
+func (e *ConnectError) ProxyRetryAfter() string {
+	return e.RetryAfter
 }
 
 type bufferedConn struct {
@@ -83,7 +101,11 @@ func (client *Client) Dial(ctx context.Context, network, address string) (conn n
 	}
 	if response.StatusCode != http.StatusOK {
 		conn.Close()
-		return nil, fmt.Errorf("proxy CONNECT failed: %s", response.Status)
+		return nil, &ConnectError{
+			StatusCode: response.StatusCode,
+			Status:     response.Status,
+			RetryAfter: response.Header.Get("Retry-After"),
+		}
 	}
 	return &bufferedConn{Conn: conn, reader: reader}, nil
 }
