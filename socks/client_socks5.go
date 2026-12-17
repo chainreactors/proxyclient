@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type Socks5Client struct {
@@ -46,13 +48,36 @@ func (c *Socks5Client) Dial(ctx context.Context, network, address string) (remot
 	}
 
 	// SOCKS5 control connection is always TCP, regardless of the requested network.
-	if remoteConn, err = c.conf.Dial(ctx, "tcp", c.proxy.Host); err != nil {
+	proxyConn, err := c.conf.Dial(ctx, "tcp", c.proxy.Host)
+	if err != nil {
 		return
 	}
+	defer func() {
+		if err != nil {
+			proxyConn.Close()
+			remoteConn = nil
+		}
+	}()
+	if deadline, ok := ctx.Deadline(); ok {
+		proxyConn.SetDeadline(deadline)
+	}
+	canceled := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		proxyConn.SetDeadline(time.Unix(1, 0))
+		close(canceled)
+	})
+	defer func() {
+		if !stopCancel() {
+			<-canceled
+			err = ctx.Err()
+		}
+		proxyConn.SetDeadline(time.Time{})
+	}()
+
+	remoteConn = proxyConn
 	if c.isTLS() {
-		tlsConn := tls.Client(remoteConn, c.tlsConfig)
-		if err = tlsConn.Handshake(); err != nil {
-			tlsConn.Close()
+		tlsConn := tls.Client(proxyConn, c.tlsConfig)
+		if err = tlsConn.HandshakeContext(ctx); err != nil {
 			return
 		}
 		remoteConn = tlsConn
@@ -103,12 +128,9 @@ func (c *Socks5Client) handshake(conn net.Conn) (err error) {
 	}
 	switch {
 	case auth == 2 && method == socks5AuthMethodPassword:
-		passed, err := c.passwordAuth(conn)
-		if err != nil {
-			return err
-		}
-		if !passed {
-			err = errors.New("password authentication failed.")
+		var passed bool
+		if passed, err = c.passwordAuth(conn); err == nil && !passed {
+			err = ErrSOCKS5AuthFailed
 		}
 	case auth != 0 && method == socks5AuthMethodNoRequired:
 		err = errors.New("socks method negotiation failed.")
@@ -128,7 +150,7 @@ func (c *Socks5Client) passwordAuth(conn net.Conn) (bool, error) {
 		return false, err
 	}
 	response := make([]byte, 2)
-	if _, err := conn.Read(response); err != nil {
+	if _, err := io.ReadFull(conn, response); err != nil {
 		return false, err
 	}
 	if response[0] != 0x01 {

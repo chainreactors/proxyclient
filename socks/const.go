@@ -35,4 +35,6 @@ var (
 	errCommandNotSupported     = errors.New("command not supported")
 	errAddressTypeNotSupported = errors.New("address type not supported")
 	errAuthMethodNotSupported  = errors.New("authentication method not supported")
+
+	ErrSOCKS5AuthFailed = errors.New("socks5 password authentication failed")
 )

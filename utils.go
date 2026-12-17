@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"io/ioutil"
 	"net"
 	"net/url"
@@ -61,26 +62,25 @@ func decodedBase64EncodedURL(proxy *url.URL) (*url.URL, error) {
 	return proxy, nil
 }
 
-func tlsConfigByProxyURL(proxy *url.URL) (conf *tls.Config) {
+func tlsConfigByProxyURL(proxy *url.URL) (*tls.Config, error) {
 	query := proxy.Query()
-	conf = &tls.Config{
+	conf := &tls.Config{
 		ServerName:         query.Get("tls-domain"),
 		InsecureSkipVerify: query.Get("tls-insecure-skip-verify") == "true",
 	}
 	if conf.ServerName == "" {
-		conf.ServerName = proxy.Host
+		conf.ServerName = proxy.Hostname()
 	}
 	if caFile := query.Get("tls-ca-file"); caFile != "" {
 		certPool := x509.NewCertPool()
 		pem, err := ioutil.ReadFile(caFile)
 		if err != nil {
-			return
+			return nil, fmt.Errorf("read tls-ca-file: %w", err)
 		}
 		if !certPool.AppendCertsFromPEM(pem) {
-			return
+			return nil, fmt.Errorf("tls-ca-file %s contains no valid PEM certificate", caFile)
 		}
 		conf.RootCAs = certPool
-		conf.ClientCAs = certPool
 	}
-	return
+	return conf, nil
 }
